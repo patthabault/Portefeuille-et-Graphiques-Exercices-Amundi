@@ -71,21 +71,28 @@ def calculer_score_esg_seul(i):
     return np.clip((esg - esg_min) / (esg_max - esg_min + 1e-9), 0, 1)
 
 
-# Calcul d'une matrice de covariance simplifiee des actions qui repose sur les secteurs et les pays
+# Calcul d'une matrice de covariance qui combine la volatilité individuelle et les corrélations sectorielles/pays
 def construire_covariance():
     n = len(df)
     s1 = df['Sector (1)'].astype('category').cat.codes.to_numpy()
     s2 = df['Sector (2)'].astype('category').cat.codes.to_numpy()
     c  = df['Risk Country'].astype('category').cat.codes.to_numpy()
-    # On estime que si les actions ont le meme secteur (1), correlation de 0,9
-    # meme secteur (2), correlation de 0,8
-    # meme pays, correlation de 0,7
-    # sinon 0,1
-    cov = np.ones((n, n)) * 0.1
-    cov += (s1[:, None] == s1[None, :]) * 0.9
-    cov += (s2[:, None] == s2[None, :]) * 0.8
-    cov += (c[:, None]  == c[None, :]) * 0.7
-    return np.minimum(cov / 2.5, 1.0)
+    
+    # Calcul de la volatilité moyenne pour chaque action (combinaison de volatilité historique et implicite)
+    volatilites = (0.7 * df['Volatility 360 Day Calc'].values + \
+                   0.3 * df['12 Month Put Implied Volatility'].values) / 100
+    
+    # Matrice de corrélation basée sur les secteurs et pays
+    corr = np.ones((n, n)) * 0.1
+    corr += (s1[:, None] == s1[None, :]) * 0.9
+    corr += (s2[:, None] == s2[None, :]) * 0.8
+    corr += (c[:, None]  == c[None, :]) * 0.7
+    corr = np.minimum(corr / 2.5, 1.0)
+    
+    # Conversion en matrice de covariance en intégrant les volatilités individuelles
+    cov_matrix = corr * np.outer(volatilites, volatilites)
+    
+    return cov_matrix
 
 # calcul du score total
 def markowitz_score_total(nb_portfolios, w1, w2, w3, w4):
@@ -95,8 +102,7 @@ def markowitz_score_total(nb_portfolios, w1, w2, w3, w4):
     # pour le rendement et la volatilite attendu, on combine les valeurs historiques et les perspectives de marche 
     rendements = 0.3 * df['Upside with Target Price from Analyst'].values + \
                  0.7 * df['1 Year Total Return - Previous'].values / 100
-    volatilites = (0.7 * df['Volatility 360 Day Calc'].values + \
-                   0.3 * df['12 Month Put Implied Volatility'].values) / 100
+    
 
     scores_fundamental = np.array([calculer_score_fondamental(i) for i in range(n_actions)])
     scores_esg = np.array([calculer_score_esg_seul(i) for i in range(n_actions)])
@@ -123,6 +129,8 @@ def markowitz_score_total(nb_portfolios, w1, w2, w3, w4):
     rendement = poids_valides @ rendements
     esg = poids_valides @ scores_esg
     fund = poids_valides @ scores_fundamental
+    
+    # Calcul du risque avec la matrice de covariance qui inclut la volatilité
     risque = np.sqrt(np.einsum('ij,jk,ik->i', poids_valides, cov_matrix, poids_valides))
 
     # Normalisation du risque et des rendments entre 0 et 1 pour avoir la meme echelle que les score esg et fondamentaux
